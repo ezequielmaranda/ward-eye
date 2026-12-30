@@ -51,3 +51,18 @@ models:
     columns:
       - name: match_id
         tests: [unique, not_null]
+
+  - name: mart_match_details
+    description: >
+      Una fila por partida del jugador con el subconjunto de `challenges` que
+      consume el dashboard (ruta de jungla, objetivos, visión). NULL = la clave
+      no vino en la partida, no cero.
+    columns:
+      - name: match_id
+        tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('mart_match_performance')
+                field: match_id

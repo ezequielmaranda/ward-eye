@@ -149,7 +149,7 @@ Un archivo `.duckdb` admite **un solo proceso escritor** a la vez; varios lector
 - `lol_raw.*` — tablas raw (dlt): `raw_matches`, `raw_participants`, `raw_timeline_frames`, `raw_timeline_events`, `raw_summoners`, `raw_player_rank_snapshots`
 - `lol_staging.*` — vistas (dbt staging): limpian y calculan métricas derivadas (cs/min, vision/min, damage/min)
 - `lol_intermediate.*` — tablas (dbt intermediate): `int_frame_snapshots`
-- `lol_marts.*` — tablas materializadas (dbt marts): `mart_match_performance`, `mart_champion_stats`, `mart_early_game`, `mart_player_trends`, `mart_jungle_matchup`
+- `lol_marts.*` — tablas materializadas (dbt marts): `mart_match_performance`, `mart_champion_stats`, `mart_early_game`, `mart_player_trends`, `mart_jungle_matchup`, `mart_objective_control`, `mart_match_rank_context`, `mart_match_details`
 
 ### Dos trampas del timeline de Riot (ya resueltas en staging/intermediate)
 
@@ -231,6 +231,11 @@ comparar jugadores. Un campo nuevo en el parser se rellena hacia atrás con
 `python -m dlt_pipeline.backfill_participants` (re-baja el detalle, ~1 request
 por partida, merge idempotente).
 
+La web no lee `stg_challenges` (parsea el JSON de los 10 jugadores en cada
+consulta) sino `mart_match_details`: el subconjunto que muestra el dashboard,
+materializado y solo del jugador. Una métrica nueva se agrega ahí, en
+`queryDetails()` y en `web/lib/metrics.ts`.
+
 ### `lane_minions_first_10min` no es un ratio
 
 Se llamaba `cs_per_minute` en raw, lo que invitaba a leerla como un ratio y a
@@ -245,9 +250,12 @@ tipo correcto, no un truncamiento. El rename está aplicado end-to-end
 El coaching se implementó como **dashboard Next.js en `web/`** (no como `coaching/claude_coach.py`, que nunca se creó). Detalles en `web/README.md` y `web/CLAUDE.md`. Puntos clave:
 
 - **Datos**: server-side, lee los marts (`lol_marts.*`) del archivo DuckDB en `READ_ONLY` por request (`web/lib/db.ts`, `web/lib/queries.ts`). El acceso nunca llega al cliente (`server-only`).
+- **Filtros**: `?champion=<id de Riot>&n=<N|all>` en la URL (`web/lib/filters.ts`, default 50). `buildScope()` en `queries.ts` arma un CTE con los `match_id` que entran y **todas** las queries parten de ahí: una query nueva tiene que usarlo o su panel mostraría otras partidas. El campeón se aplica antes que el límite ("50 de Wukong" = las últimas 50 con Wukong). El coaching recibe el mismo filtro. Por eso la web agrega al vuelo y no usa `mart_champion_stats` ni `mart_player_trends`, que son históricos completos.
+- **Métricas**: definidas una sola vez en `web/lib/metrics.ts`; las usan las tarjetas (con cambio vs las N partidas anteriores), la tabla de victorias vs derrotas (ordenada por d de Cohen) y el gráfico por partida.
+- **Nombres de campeón**: Riot usa ids internos (`MonkeyKing` = Wukong). Filtrar siempre por id, mostrar con `championLabel()`.
 - **Gráficos**: Apache ECharts vía wrapper propio `web/components/EChart.tsx` (sin `echarts-for-react` por peer-deps con React 19).
 - **Coaching on-demand**: selector de proveedor + botón → `POST /api/coaching` con `{ provider: "groq" | "gemini" }` → `web/lib/coach.ts`. Usa el SDK `openai` contra el endpoint **OpenAI-compatible** del proveedor elegido, configurable por env (`LLM_GROQ_*` / `LLM_GEMINI_*`, ver más arriba). Default Groq free tier. Agregar un tercer proveedor (ej. Claude, que también expone endpoint OpenAI-compatible) = sumar un caso en `getProviderConfig()` + su entrada en `lib/providers.ts`, o reemplazar `lib/coach.ts` por el SDK nativo del proveedor.
 - El prompt arma bloques: comparación Victorias vs Derrotas, early game, **duelo vs el jungla rival**, **contexto de rango** (por partida; los agregados por dificultad recién con ≥10 partidas con snapshot), **control de objetivos**, tendencia semanal, partidas recientes y campeones; calibrado al rol principal del jugador. El system prompt le indica priorizar el bloque de duelo por sobre las métricas absolutas, y distinguir muertes en duelo de muertes en gank (se corrigen distinto). Devuelve Markdown con secciones fijas (Resumen / Puntos fuertes / Áreas de mejora / Objetivos próxima sesión).
-- Gráficos nuevos: `JungleMatchupChart` (barras diverging del diferencial de campamentos @15, color por signo) y `ObjectivesChart` (barras horizontales, winrate según quién se llevó cada objetivo). Ninguno usa doble eje: dos medidas de escala distinta van a dos gráficos o al tooltip, nunca a un segundo eje y.
+- Gráficos nuevos: `JungleMatchupChart` (barras diverging del diferencial de CS de jungla @15, color por signo) y `ObjectivesChart` (barras horizontales, winrate según quién se llevó cada objetivo). Ningún gráfico usa doble eje: dos medidas de escala distinta van a dos gráficos o al tooltip, nunca a un segundo eje y.
 
 > `web/` corre Next.js 16 con su propia copia de docs en `node_modules/next/dist/docs/` (ver `web/AGENTS.md`): tiene breaking changes respecto a versiones previas, leé la guía relevante antes de tocar código del frontend.

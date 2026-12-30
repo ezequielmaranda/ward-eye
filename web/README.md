@@ -24,6 +24,18 @@ app/page.tsx ──(server)──► lib/queries.ts ──► lib/db.ts ──�
   (Groq o Gemini vía Google AI Studio), elegido con el selector de `CoachingPanel`
   y enviado como `provider` en el body de `POST /api/coaching`.
 
+## Filtros
+
+El filtro vive en la URL y aplica a todo el dashboard, coaching incluido:
+
+| Parámetro  | Valores                                  | Default |
+| ---------- | ---------------------------------------- | ------- |
+| `n`        | cantidad de partidas, o `all`            | `50`    |
+| `champion` | id de Riot (`MonkeyKing` para Wukong)    | todos   |
+
+`/?champion=MonkeyKing&n=50` muestra las últimas 50 partidas **jugadas con
+Wukong**, no las de Wukong dentro de las últimas 50.
+
 ## Setup
 
 ```bash

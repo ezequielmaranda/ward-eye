@@ -4,12 +4,13 @@ import type { Provider } from "./providers";
 import type {
   ChampionStat,
   EarlyGame,
+  FilteredData,
   JungleMatchup,
+  MatchDetails,
   MatchPerformance,
   ObjectiveControl,
   PlayerTrend,
   RankContext,
-  Summary,
 } from "./types";
 
 /**
@@ -64,16 +65,9 @@ export function getProviderModel(provider: Provider): string {
   return getProviderConfig(provider).model;
 }
 
-export type CoachInput = {
-  summary: Summary | null;
-  matches: MatchPerformance[];
-  champions: ChampionStat[];
-  earlyGame: EarlyGame[];
-  jungleMatchup: JungleMatchup[];
-  objectives: ObjectiveControl[];
-  trends: PlayerTrend[];
-  rankContext: RankContext[];
-  champion?: string | null; // filtro de campeón activo, si lo hay
+export type CoachInput = FilteredData & {
+  champion?: string | null; // nombre visible del campeón filtrado, si lo hay
+  availableGames: number; // partidas existentes con ese campeón, antes de limitar
 };
 
 export type CoachResult = {
@@ -100,20 +94,11 @@ function withBlank(block: string[]): string[] {
   return block.length ? [...block, ""] : [];
 }
 
-/** Se queda con la cola (queue) con más partidas para no duplicar semanas. */
-function dominantQueue(trends: PlayerTrend[]): PlayerTrend[] {
-  if (trends.length === 0) return [];
-  const games = new Map<number, number>();
-  for (const t of trends) games.set(t.queue_id, (games.get(t.queue_id) ?? 0) + t.games);
-  const best = [...games.entries()].sort((a, b) => b[1] - a[1])[0][0];
-  return trends.filter((t) => t.queue_id === best);
-}
-
 function roleHeader(matches: MatchPerformance[]): string {
   const role = mode(matches.map((m) => m.team_position ?? "UNKNOWN")) ?? "UNKNOWN";
   const n = matches.filter((m) => (m.team_position ?? "UNKNOWN") === role).length;
   const pct = matches.length ? Math.round((n / matches.length) * 100) : 0;
-  return `Rol principal: ${role} (${pct}% de las partidas recientes). Calibrá los benchmarks a este rol.`;
+  return `Rol principal: ${role} (${pct}% de las partidas analizadas). Calibrá los benchmarks a este rol.`;
 }
 
 /** El bloque más accionable: qué separa las victorias de las derrotas. */
@@ -169,17 +154,37 @@ function jungleMatchupBlock(rows: JungleMatchup[]): string[] {
 
   return [
     `Duelo vs el jungla rival (n: ${rows.length}; valores negativos = vas por detrás):`,
-    `- Campamentos @10: ${avg(rows.map((r) => r.camp_diff_at_10 ?? NaN)).toFixed(1)} | @15: ${avg(rows.map((r) => r.camp_diff_at_15 ?? NaN)).toFixed(1)}`,
+    `- CS de jungla @10: ${avg(rows.map((r) => r.camp_diff_at_10 ?? NaN)).toFixed(1)} | @15: ${avg(rows.map((r) => r.camp_diff_at_15 ?? NaN)).toFixed(1)}`,
     `- Oro @10: ${avg(rows.map((r) => r.gold_diff_at_10 ?? NaN)).toFixed(0)} | @15: ${avg(rows.map((r) => r.gold_diff_at_15 ?? NaN)).toFixed(0)}`,
     `- Wards colocadas: vos ${avg(rows.map((r) => r.my_wards)).toFixed(1)} | jungla rival ${avg(rows.map((r) => r.enemy_jungler_wards)).toFixed(1)}`,
     `- Muertes en duelo (sin asistencias del rival): ${avg(rows.map((r) => r.deaths_solo)).toFixed(1)} de ${avg(rows.map((r) => r.deaths_total)).toFixed(1)} totales; ${avg(rows.map((r) => r.deaths_solo_vs_jungler)).toFixed(1)} de ellas contra el jungla rival`,
-    cmp("Campamentos @15 (V vs D)", (r) => r.camp_diff_at_15 ?? NaN),
+    cmp("CS de jungla @15 (V vs D)", (r) => r.camp_diff_at_15 ?? NaN),
     cmp("Oro @15 (V vs D)", (r) => r.gold_diff_at_15 ?? NaN, 0),
     ...(soloWr !== null
       ? [
           `- Partidas con al menos una muerte en duelo antes del 15: ${solo.length}/${rows.length}, winrate ${soloWr}%`,
         ]
       : []),
+  ];
+}
+
+/** Ruta, invasión y presencia en objetivos, separadas por resultado. */
+function detailsBlock(matches: MatchPerformance[], details: MatchDetails[]): string[] {
+  if (details.length === 0) return [];
+  const won = new Map(matches.map((m) => [m.match_id, m.win]));
+  const cmp = (label: string, pick: (d: MatchDetails) => number | null, digits = 1) => {
+    const side = (win: boolean) =>
+      avg(details.filter((d) => won.get(d.match_id) === win).map((d) => pick(d) ?? NaN));
+    return `- ${label}: Victorias ${side(true).toFixed(digits)} | Derrotas ${side(false).toFixed(digits)}`;
+  };
+  return [
+    "Mapa y objetivos por partida:",
+    cmp("CS de jungla antes del 10", (d) => d.jungle_cs_before_10min),
+    cmp("Monstruos robados de la jungla rival", (d) => d.enemy_jungle_monster_kills),
+    cmp("Escurridizos", (d) => d.scuttle_crab_kills),
+    cmp("Derribos en los primeros minutos", (d) => d.early_takedowns),
+    cmp("Dragones con participación", (d) => d.dragon_takedowns),
+    cmp("Wards destruidas", (d) => d.ward_takedowns),
   ];
 }
 
@@ -264,11 +269,11 @@ function rankContextBlock(
     ].filter(Boolean);
     lines.push(
       [
-        `- ${r.game_start_at?.slice(0, 10) ?? "?"} ${r.win ? "V" : "D"} ${r.my_champion} vs ${r.opponent_champion ?? "?"} (${rankLabel(r.opponent_tier, r.opponent_division, r.opponent_lp)}, ${signed(r.opponent_rank_gap)})`,
+        `- ${r.game_date} ${r.win ? "V" : "D"} ${r.my_champion} vs ${r.opponent_champion ?? "?"} (${rankLabel(r.opponent_tier, r.opponent_division, r.opponent_lp)}, ${signed(r.opponent_rank_gap)})`,
         `equipo rival ${signed(r.team_rank_gap)}`,
         `lobby ${r.lobby_difficulty ? DIFFICULTY_LABEL[r.lobby_difficulty] : "?"}`,
         ...(d
-          ? [`campamentos @15 ${signed(d.camp_diff_at_15)}, oro @15 ${signed(d.gold_diff_at_15)}`]
+          ? [`CS de jungla @15 ${signed(d.camp_diff_at_15)}, oro @15 ${signed(d.gold_diff_at_15)}`]
           : []),
         ...(smurfs.length ? [`[${smurfs.join("; ")}]`] : []),
       ].join(" | "),
@@ -278,10 +283,10 @@ function rankContextBlock(
 }
 
 function trendsBlock(trends: PlayerTrend[]): string[] {
-  const rows = dominantQueue(trends).slice(-6); // últimas 6 semanas
+  const rows = trends.slice(-6); // últimas 6 semanas
   if (rows.length === 0) return ["Tendencia semanal: sin datos."];
   return [
-    "Tendencia semanal (ranked, de más vieja a más nueva):",
+    "Tendencia semanal (de más vieja a más nueva; la primera semana puede estar incompleta):",
     ...rows.map(
       (t) =>
         `- ${t.week_start}: WR ${t.winrate_pct}% (${t.games}g) | KDA ${t.avg_kda} | CS/min ${t.avg_cs_per_min} | Vis/min ${t.avg_vision_per_min}`,
@@ -307,7 +312,7 @@ function matchLines(matches: MatchPerformance[]): string[] {
 
 function champsBlock(champions: ChampionStat[]): string[] {
   return [
-    "Campeones (histórico ranked):",
+    "Campeones (en las partidas analizadas):",
     ...champions.slice(0, 8).map((c) =>
       [
         `${c.champion_name}(${c.main_position ?? "?"})`,
@@ -322,7 +327,6 @@ function champsBlock(champions: ChampionStat[]): string[] {
 }
 
 function buildPrompt({
-  summary,
   matches,
   champions,
   earlyGame,
@@ -330,11 +334,13 @@ function buildPrompt({
   objectives,
   trends,
   rankContext,
+  details,
   champion,
+  availableGames,
 }: CoachInput): string {
-  const summaryLine = summary
-    ? `Global: ${summary.total_games} partidas, WR ${summary.winrate_pct}%, KDA ${summary.avg_kda}, CS/min ${summary.avg_cs_per_min}, Vis/min ${summary.avg_vision_per_min}, Dmg/min ${Math.round(summary.avg_damage_per_min)}`
-    : "Sin resumen global disponible.";
+  const mean = (pick: (m: MatchPerformance) => number, d = 2) =>
+    avg(matches.map(pick)).toFixed(d);
+  const summaryLine = `Muestra: las últimas ${matches.length} partidas${champion ? ` con ${champion}` : ""} (de ${availableGames} registradas). WR ${mean((m) => (m.win ? 100 : 0), 1)}%, KDA ${mean((m) => m.kda_ratio)}, CS/min ${mean((m) => m.cs_per_min)}, Vis/min ${mean((m) => m.vision_per_min)}, Dmg/min ${mean((m) => m.damage_per_min, 0)}`;
   const filterLine = champion
     ? `Filtro activo: SOLO partidas con ${champion}. Todo el análisis (resumen, fortalezas, áreas de mejora, objetivos) debe ser específico de este campeón.`
     : null;
@@ -350,6 +356,7 @@ function buildPrompt({
     "",
     ...withBlank(jungleMatchupBlock(jungleMatchup)),
     ...withBlank(rankContextBlock(rankContext, jungleMatchup, matches.length)),
+    ...withBlank(detailsBlock(matches, details)),
     ...withBlank(objectivesBlock(objectives)),
     ...trendsBlock(trends),
     "",

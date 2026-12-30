@@ -78,7 +78,7 @@ export default function ObjectivesChart({
         valueFormatter: (v: unknown) =>
           typeof v === "number" ? `${v}%` : "sin partidas",
       },
-      xAxis: valueAxis("Winrate %", {
+      xAxis: valueAxis(undefined, {
         max: 100,
         axisLabel: { color: MUTED, formatter: "{value}%" },
       }),
@@ -103,7 +103,7 @@ export default function ObjectivesChart({
             formatter: (p: unknown) => {
               const { name, value } = p as { name: string; value: number | null };
               const n = counts.get(name)?.mine ?? 0;
-              return value === null || !n ? "" : `${value}% · ${n}g`;
+              return value === null || !n ? "" : `${value}% · ${n}p`;
             },
           },
           data: groups.map((g) => wr(g.mine)),
@@ -121,7 +121,7 @@ export default function ObjectivesChart({
             formatter: (p: unknown) => {
               const { name, value } = p as { name: string; value: number | null };
               const n = counts.get(name)?.theirs ?? 0;
-              return value === null || !n ? "" : `${value}% · ${n}g`;
+              return value === null || !n ? "" : `${value}% · ${n}p`;
             },
           },
           data: groups.map((g) => wr(g.theirs)),
@@ -130,5 +130,5 @@ export default function ObjectivesChart({
     };
   }, [objectives]);
 
-  return <EChart option={option} />;
+  return <EChart option={option} label="Winrate según quién se llevó cada objetivo" />;
 }
