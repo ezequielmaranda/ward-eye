@@ -7,7 +7,7 @@ import EChart from "../EChart";
 import { baseOption, categoryAxis, valueAxis, MUTED, TEXT, AXIS_LINE, WIN, LOSS } from "./theme";
 
 /**
- * Diferencial de campamentos contra el jungla rival al minuto 15, una barra por
+ * Diferencial de CS de jungla contra el rival al minuto 15, una barra por
  * partida. Es una escala con polaridad (arriba de 0 vas ganando el duelo, abajo
  * lo vas perdiendo), así que el color codifica el signo, no la identidad.
  *
@@ -16,7 +16,7 @@ import { baseOption, categoryAxis, valueAxis, MUTED, TEXT, AXIS_LINE, WIN, LOSS 
  * comparables. Va al tooltip, junto al resto del contexto de la partida.
  */
 function label(r: JungleMatchup): string {
-  const d = r.game_start_at ? r.game_start_at.slice(5, 10) : "";
+  const d = r.game_date.slice(5);
   return `${d} vs ${r.enemy_champion}`;
 }
 
@@ -44,9 +44,9 @@ export default function JungleMatchupChart({
             n === null ? "sin dato" : n > 0 ? `+${n}` : `${n}`;
           return [
             `<b>${r.my_champion} vs ${r.enemy_champion}</b>`,
-            `${r.win ? "Victoria" : "Derrota"} · ${r.game_start_at?.slice(0, 10) ?? ""}`,
-            `Campamentos @15: <b>${sign(r.camp_diff_at_15)}</b>`,
-            `Campamentos @10: ${sign(r.camp_diff_at_10)}`,
+            `${r.win ? "Victoria" : "Derrota"} · ${r.game_date}`,
+            `CS de jungla @15: <b>${sign(r.camp_diff_at_15)}</b>`,
+            `CS de jungla @10: ${sign(r.camp_diff_at_10)}`,
             `Oro @15: ${sign(r.gold_diff_at_15)}`,
             `Wards: ${r.my_wards} vs ${r.enemy_jungler_wards}`,
             `Muertes en duelo: ${r.deaths_solo}/${r.deaths_total}`,
@@ -58,10 +58,10 @@ export default function JungleMatchupChart({
         data: rows.map(label),
         axisLabel: { color: MUTED, rotate: 45, fontSize: 10, hideOverlap: true },
       },
-      yAxis: valueAxis("Campamentos vs rival @15"),
+      yAxis: valueAxis(),
       series: [
         {
-          name: "Diferencial de campamentos @15",
+          name: "Diferencial de CS de jungla @15",
           type: "bar",
           barMaxWidth: 18,
           data: rows.map((r) => {
@@ -88,5 +88,5 @@ export default function JungleMatchupChart({
     };
   }, [matchup]);
 
-  return <EChart option={option} />;
+  return <EChart option={option} label="Diferencial de CS de jungla contra el rival al minuto 15" />;
 }

@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
-import type { MatchPerformance } from "@/lib/types";
+import type { Game } from "@/lib/types";
 import EChart from "../EChart";
 import { baseOption, valueAxis, tooltip, MUTED, WIN, LOSS } from "./theme";
 
@@ -12,7 +12,7 @@ type Point = {
   kda: number;
 };
 
-function points(matches: MatchPerformance[], win: boolean): Point[] {
+function points(matches: Game[], win: boolean): Point[] {
   return matches
     .filter((m) => m.win === win)
     .map((m) => ({
@@ -26,9 +26,9 @@ function points(matches: MatchPerformance[], win: boolean): Point[] {
 }
 
 export default function ImpactScatterChart({
-  matches,
+  games,
 }: {
-  matches: MatchPerformance[];
+  games: Game[];
 }) {
   const option = useMemo<EChartsOption>(() => {
     return {
@@ -45,26 +45,26 @@ export default function ImpactScatterChart({
         textStyle: { color: MUTED },
         top: 8,
       },
-      xAxis: valueAxis("Daño share %", { min: 0 }),
-      yAxis: valueAxis("Kill participation %", { min: 0, max: 100 }),
+      xAxis: valueAxis("Daño del equipo %", { min: 0, nameLocation: "middle", nameGap: 28 }),
+      yAxis: valueAxis("Participación en kills %", { min: 0, max: 100 }),
       series: [
         {
           name: "Victorias",
           type: "scatter",
           symbolSize: 13,
-          data: points(matches, true),
+          data: points(games, true),
           itemStyle: { color: WIN, opacity: 0.8 },
         },
         {
           name: "Derrotas",
           type: "scatter",
           symbolSize: 13,
-          data: points(matches, false),
+          data: points(games, false),
           itemStyle: { color: LOSS, opacity: 0.8 },
         },
       ],
     };
-  }, [matches]);
+  }, [games]);
 
-  return <EChart option={option} />;
+  return <EChart option={option} label="Daño del equipo contra participación en kills" />;
 }

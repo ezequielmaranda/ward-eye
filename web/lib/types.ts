@@ -54,9 +54,7 @@ export type ChampionStat = {
   avg_vision_per_min: number;
   avg_damage_per_min: number;
   avg_gold_per_min: number;
-  recent_winrate_pct: number | null;
-  winrate_trend: number | null;
-  kda_trend: number | null;
+  avg_kill_participation: number; // 0..1
 };
 
 export type EarlyGame = {
@@ -64,7 +62,7 @@ export type EarlyGame = {
   champion_name: string;
   team_position: string | null;
   win: boolean;
-  game_start_at: string | null;
+  game_date: string; // YYYY-MM-DD, en ART
   cs_at_10: number | null;
   gold_at_10: number | null;
   gold_at_15: number | null;
@@ -86,7 +84,7 @@ export type JungleMatchup = {
   my_champion: string;
   enemy_champion: string;
   win: boolean;
-  game_start_at: string | null;
+  game_date: string; // YYYY-MM-DD, en ART
   camp_diff_at_10: number | null;
   camp_diff_at_15: number | null;
   gold_diff_at_10: number | null;
@@ -110,7 +108,7 @@ export type JungleMatchup = {
 export type RankContext = {
   match_id: string;
   win: boolean;
-  game_start_at: string | null;
+  game_date: string; // YYYY-MM-DD, en ART
   my_champion: string;
   team_position: string | null;
   my_tier: string | null;
@@ -136,7 +134,7 @@ export type RankContext = {
 export type ObjectiveControl = {
   match_id: string;
   win: boolean;
-  game_start_at: string | null;
+  game_date: string; // YYYY-MM-DD, en ART
   first_dragon_mine: boolean | null;
   first_dragon_min: number | null;
   first_herald_mine: boolean | null;
@@ -151,8 +149,6 @@ export type ObjectiveControl = {
 
 export type PlayerTrend = {
   week_start: string; // YYYY-MM-DD
-  queue_id: number;
-  queue_name: string;
   games: number;
   wins: number;
   winrate_pct: number;
@@ -160,22 +156,36 @@ export type PlayerTrend = {
   avg_cs_per_min: number;
   avg_vision_per_min: number;
   avg_damage_per_min: number;
+  avg_gold_per_min: number;
 };
 
-export type Summary = {
-  total_games: number;
-  wins: number;
-  winrate_pct: number;
-  avg_kda: number;
-  avg_cs_per_min: number;
-  avg_vision_per_min: number;
-  avg_damage_per_min: number;
+/** Subconjunto de `challenges` (`mart_match_details`). null = "no aplica", no cero. */
+export type MatchDetails = {
+  match_id: string;
+  jungle_cs_before_10min: number | null;
+  enemy_jungle_monster_kills: number | null;
+  scuttle_crab_kills: number | null;
+  kills_on_laners_early: number | null;
+  early_takedowns: number | null;
+  dragon_takedowns: number | null;
+  herald_takedowns: number | null;
+  baron_takedowns: number | null;
+  damage_taken_share: number | null; // 0..1
+  ward_takedowns: number | null;
 };
 
-/** Opción del picker de campeón: nombre + volumen para ordenar/mostrar. */
+/** Una partida con todo lo que se sabe de ella; base de `lib/metrics.ts`. */
+export type Game = MatchPerformance & {
+  early: EarlyGame | null;
+  duel: JungleMatchup | null; // null si no jugó jungla
+  details: MatchDetails | null;
+};
+
+/** Opción del filtro de campeón. `id` es el de Riot; `label`, el visible. */
 export type ChampionOption = {
-  champion_name: string;
-  games_played: number;
+  id: string;
+  label: string;
+  games: number;
 };
 
 export type CoachMeta = {
@@ -183,21 +193,32 @@ export type CoachMeta = {
   region: string | null;
   mainRole: string | null;
   champion: string | null; // campeón filtrado, si el picker tiene uno activo
-  totalGames: number | null;
+  totalGames: number | null; // disponibles con ese campeón, antes de limitar
   analyzedGames: number;
   dateFrom: string | null; // YYYY-MM-DD
   dateTo: string | null; // YYYY-MM-DD
   winratePct: number | null;
 };
 
-export type DashboardData = {
-  summary: Summary | null;
-  matches: MatchPerformance[];
+/** Todo lo que se consulta para un filtro. Todas las listas cubren las mismas partidas. */
+export type FilteredData = {
+  matches: MatchPerformance[]; // de más nueva a más vieja
   champions: ChampionStat[];
   earlyGame: EarlyGame[];
   jungleMatchup: JungleMatchup[];
   objectives: ObjectiveControl[];
   trends: PlayerTrend[];
+  rankContext: RankContext[];
+  details: MatchDetails[];
+};
+
+export type DashboardData = Omit<
+  FilteredData,
+  "matches" | "earlyGame" | "details"
+> & {
+  games: Game[];
+  /** Las N partidas inmediatamente anteriores, para comparar. Vacío si no hay límite. */
+  previousGames: Game[];
   championList: ChampionOption[];
   error: string | null;
 };

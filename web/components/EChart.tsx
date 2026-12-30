@@ -14,13 +14,24 @@ export default function EChart({
   option,
   className,
   height = 320,
+  label,
 }: {
   option: EChartsOption;
   className?: string;
   height?: number;
+  /** Descripción para lectores de pantalla: el canvas no expone nada. */
+  label?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<EChartsInstance | null>(null);
+
+  // La carga de echarts es asíncrona: si la opción cambia antes de que termine,
+  // el init tiene que usar la última y no la del primer render.
+  const optionRef = useRef(option);
+  useEffect(() => {
+    optionRef.current = option;
+    chartRef.current?.setOption(option, { notMerge: true });
+  }, [option]);
 
   // init + dispose (una sola vez)
   useEffect(() => {
@@ -32,7 +43,7 @@ export default function EChart({
       if (disposed || !el) return;
       const chart = echarts.init(el, undefined, { renderer: "canvas" });
       chartRef.current = chart;
-      chart.setOption(option);
+      chart.setOption(optionRef.current);
       observer = new ResizeObserver(() => chart.resize());
       observer.observe(el);
     });
@@ -43,15 +54,15 @@ export default function EChart({
       chartRef.current?.dispose();
       chartRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // re-render cuando cambia la opción
-  useEffect(() => {
-    chartRef.current?.setOption(option, { notMerge: true });
-  }, [option]);
-
   return (
-    <div ref={containerRef} className={className} style={{ width: "100%", height }} />
+    <div
+      ref={containerRef}
+      role="img"
+      aria-label={label}
+      className={className}
+      style={{ width: "100%", height }}
+    />
   );
 }

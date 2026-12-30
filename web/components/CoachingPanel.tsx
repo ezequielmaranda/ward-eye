@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { downloadReportPdf } from "@/lib/reportPdf";
 import type { Provider } from "@/lib/providers";
+import type { MatchFilter } from "@/lib/filters";
 import type { CoachMeta } from "@/lib/types";
 
 type CoachResponse = {
@@ -77,10 +78,13 @@ function Markdown({ text }: { text: string }) {
 type ProviderOption = { id: Provider; label: string };
 
 export function CoachingPanel({
-  champion = null,
+  filter,
+  sample,
   providerOptions,
 }: {
-  champion?: string | null;
+  filter: MatchFilter;
+  /** Qué se va a analizar, ej. "50 partidas con Wukong". */
+  sample: string;
   providerOptions: ProviderOption[];
 }) {
   const [provider, setProvider] = useState<Provider>(providerOptions[0]?.id ?? "groq");
@@ -98,7 +102,7 @@ export function CoachingPanel({
       const res = await fetch("/api/coaching", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, champion }),
+        body: JSON.stringify({ provider, champion: filter.champion, limit: filter.limit ?? "all" }),
       });
       const data: CoachResponse = await res.json();
       if (!res.ok || data.error) {
@@ -117,8 +121,9 @@ export function CoachingPanel({
 
   return (
     <div>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <select
+          aria-label="Modelo"
           value={provider}
           onChange={(e) => setProvider(e.target.value as Provider)}
           disabled={loading}
@@ -133,14 +138,14 @@ export function CoachingPanel({
         <button
           onClick={run}
           disabled={loading}
-          className="btn-primary rounded px-4 py-2 text-sm font-semibold uppercase tracking-wide"
+          className="btn-primary rounded px-4 py-2 text-sm font-semibold"
         >
           {loading ? "Analizando…" : "Generar coaching"}
         </button>
         {model && <span className="text-xs text-muted">modelo: {model}</span>}
       </div>
       <p className="mt-2 text-xs text-muted">
-        {champion ? `Analizando solo partidas con ${champion}.` : "Analizando todos los campeones."}
+        Analiza lo que estás viendo: {sample}.
       </p>
 
       {error && (
@@ -179,11 +184,6 @@ export function CoachingPanel({
         </div>
       )}
 
-      {!report && !error && !loading && (
-        <p className="mt-3 text-sm text-muted">
-          Genera un análisis de tus partidas recientes con el LLM configurado.
-        </p>
-      )}
     </div>
   );
 }

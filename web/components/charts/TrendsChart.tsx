@@ -1,86 +1,84 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import type { PlayerTrend } from "@/lib/types";
 import EChart from "../EChart";
-import {
-  baseOption,
-  categoryAxis,
-  valueAxis,
-  tooltip,
-  MUTED,
-  WIN,
-  SECONDARY,
-  PALETTE,
-} from "./theme";
+import { baseOption, categoryAxis, valueAxis, tooltip, MUTED, WIN, SECONDARY } from "./theme";
 
-/** Se queda con la cola (queue) con más partidas para no duplicar semanas. */
-function dominantQueue(trends: PlayerTrend[]): PlayerTrend[] {
-  if (trends.length === 0) return [];
-  const games = new Map<number, number>();
-  for (const t of trends) games.set(t.queue_id, (games.get(t.queue_id) ?? 0) + t.games);
-  let best = trends[0].queue_id;
-  let bestN = -1;
-  for (const [q, n] of games) if (n > bestN) [best, bestN] = [q, n];
-  return trends.filter((t) => t.queue_id === best);
-}
+const SERIES = {
+  winrate_pct: "Winrate %",
+  avg_kda: "KDA",
+  avg_cs_per_min: "CS / min",
+  avg_gold_per_min: "Oro / min",
+  avg_damage_per_min: "Daño / min",
+  avg_vision_per_min: "Visión / min",
+} as const;
+type SeriesId = keyof typeof SERIES;
 
-type TooltipParam = { dataIndex: number; marker: string; seriesName: string; value: number };
-
+/** Promedio por semana de una métrica a elección, con el nº de partidas arriba. */
 export default function TrendsChart({ trends }: { trends: PlayerTrend[] }) {
-  const option = useMemo<EChartsOption>(() => {
-    const rows = dominantQueue(trends);
-    return {
+  const [id, setId] = useState<SeriesId>("winrate_pct");
+
+  const option = useMemo<EChartsOption>(
+    () => ({
       ...baseOption,
-      color: PALETTE,
+      legend: { show: false },
+      grid: { left: 16, right: 24, top: 24, bottom: 16, containLabel: true },
       tooltip: {
         ...tooltip("axis"),
-        formatter: (params: unknown) => {
-          const arr = params as TooltipParam[];
-          if (!arr.length) return "";
-          const r = rows[arr[0].dataIndex];
-          const lines = arr.map(
-            (p) =>
-              `${p.marker}${p.seriesName}: ${p.value.toFixed(2)}${p.seriesName === "Winrate %" ? "%" : ""}`,
-          );
-          return [r.week_start, ...lines, `Partidas: ${r.games}`].join("<br/>");
+        formatter: (p: unknown) => {
+          const t = trends[(p as { dataIndex: number }[])[0]?.dataIndex];
+          if (!t) return "";
+          return `Semana del ${t.week_start}<br/>${SERIES[id]}: <b>${t[id]}</b><br/>${t.wins}V / ${t.games - t.wins}D`;
         },
       },
-      legend: { data: ["Winrate %", "KDA"], textStyle: { color: MUTED }, top: 8 },
-      xAxis: { ...categoryAxis(), data: rows.map((r) => r.week_start) },
-      yAxis: [
-        valueAxis("WR %", { min: 0, max: 100 }),
-        valueAxis("KDA", { position: "right", splitLine: { show: false } }),
-      ],
+      xAxis: {
+        ...categoryAxis(),
+        data: trends.map((t) => t.week_start.slice(5)),
+        axisLabel: { color: MUTED, fontSize: 11, hideOverlap: true },
+      },
+      yAxis: valueAxis(undefined, id === "winrate_pct" ? { min: 0, max: 100 } : {}),
       series: [
         {
-          name: "Winrate %",
+          name: SERIES[id],
           type: "bar",
-          yAxisIndex: 0,
-          data: rows.map((r) => r.winrate_pct),
-          itemStyle: { color: WIN, borderRadius: [3, 3, 0, 0] },
+          barMaxWidth: 36,
+          data: trends.map((t) => t[id]),
+          itemStyle: {
+            color: id === "winrate_pct" ? WIN : SECONDARY,
+            borderRadius: [3, 3, 0, 0],
+          },
           label: {
-            show: true,
+            show: trends.length <= 16,
             position: "top",
             color: MUTED,
-            fontSize: 10,
-            formatter: (p: { dataIndex: number }) => `${rows[p.dataIndex].games}g`,
+            fontSize: 11,
+            formatter: (p: { dataIndex: number }) => `${trends[p.dataIndex].games}p`,
           },
         },
-        {
-          name: "KDA",
-          type: "line",
-          yAxisIndex: 1,
-          smooth: true,
-          symbolSize: 7,
-          data: rows.map((r) => r.avg_kda),
-          itemStyle: { color: SECONDARY },
-          lineStyle: { color: SECONDARY },
-        },
       ],
-    };
-  }, [trends]);
+    }),
+    [trends, id],
+  );
 
-  return <EChart option={option} />;
+  return (
+    <>
+      <label className="mb-2 flex items-center gap-2 text-sm text-muted">
+        Métrica
+        <select
+          value={id}
+          onChange={(e) => setId(e.target.value as SeriesId)}
+          className="rounded border border-line bg-ink px-2 py-1.5 text-sm text-fg"
+        >
+          {Object.entries(SERIES).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <EChart option={option} height={280} label={`${SERIES[id]} por semana`} />
+    </>
+  );
 }

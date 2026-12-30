@@ -1,64 +1,57 @@
 import "server-only";
+import { championLabel } from "./champions";
 import { withRun, type Run } from "./db";
+import type { MatchFilter } from "./filters";
 import type {
   ChampionOption,
   ChampionStat,
   DashboardData,
   EarlyGame,
+  FilteredData,
+  Game,
   JungleMatchup,
+  MatchDetails,
   MatchPerformance,
   ObjectiveControl,
   PlayerTrend,
   RankContext,
-  Summary,
 } from "./types";
 
 const MARTS = "lol_marts";
 
-/** Normaliza el filtro de campeón: "" / "all" / undefined cuentan como "sin filtro". */
-function normalizeChampion(champion?: string | null): string | null {
-  const c = champion?.trim();
-  return c && c.toLowerCase() !== "all" ? c : null;
-}
+type Scope = { cte: string; params: (string | number)[] };
 
-/** Resumen global (para las KPI cards), opcionalmente acotado a un campeón. */
-async function querySummary(
-  run: Run,
-  champion?: string | null,
-): Promise<Summary | null> {
-  const where = champion ? "where champion_name = ?" : "";
-  const params = champion ? [champion] : [];
-  const rows = await run<Summary>(
-    `
-    select
-      count(*)::int                                   as total_games,
-      sum(case when win then 1 else 0 end)::int       as wins,
-      round(avg(case when win then 1.0 else 0.0 end) * 100, 1)::double as winrate_pct,
-      round(avg(kda_ratio), 2)::double                 as avg_kda,
-      round(avg(cs_per_min), 2)::double                as avg_cs_per_min,
-      round(avg(vision_per_min), 2)::double            as avg_vision_per_min,
-      round(avg(damage_per_min), 0)::double            as avg_damage_per_min
-    from ${MARTS}.mart_match_performance
-    ${where}
-  `,
+/**
+ * CTE `scope` con los match_id que entran en el filtro. Todas las queries
+ * parten de acá, así cada panel cubre exactamente las mismas partidas.
+ *
+ * El campeón se aplica ANTES que el límite: "50 de Wukong" son las últimas 50
+ * jugadas con Wukong, no las de Wukong dentro de las últimas 50.
+ *
+ * `page` = 1 devuelve la ventana inmediatamente anterior (para comparar).
+ */
+function buildScope({ champion, limit }: MatchFilter, page = 0): Scope {
+  const params: (string | number)[] = [];
+  if (champion) params.push(champion);
+  if (limit !== null) params.push(limit, limit * page);
+  return {
+    cte: `with scope as (
+      select match_id
+      from ${MARTS}.mart_match_performance
+      ${champion ? "where champion_name = ?" : ""}
+      order by game_start_at desc, match_id desc
+      ${limit !== null ? "limit ? offset ?" : ""}
+    )`,
     params,
-  );
-  const s = rows[0];
-  return s && s.total_games > 0 ? s : null;
+  };
 }
 
-/** Últimas N partidas (mart central), opcionalmente acotadas a un campeón. */
-async function queryMatchPerformance(
-  run: Run,
-  limit = 30,
-  champion?: string | null,
-): Promise<MatchPerformance[]> {
-  const where = champion ? "where champion_name = ?" : "";
-  const params = champion ? [champion, limit] : [limit];
+/** Mart central, una fila por partida. */
+function queryMatches(run: Run, scope: Scope): Promise<MatchPerformance[]> {
   return run<MatchPerformance>(
-    `
+    `${scope.cte}
     select
-      match_id,
+      m.match_id,
       game_date::text                       as game_date,
       game_start_at::text                   as game_start_at,
       queue_name,
@@ -85,68 +78,24 @@ async function queryMatchPerformance(
       turret_kills::int                     as turret_kills,
       first_blood_kill,
       first_tower_kill
-    from ${MARTS}.mart_match_performance
-    ${where}
-    order by game_start_at desc
-    limit ?
+    from scope
+    inner join ${MARTS}.mart_match_performance m using (match_id)
+    order by m.game_start_at desc, m.match_id desc
   `,
-    params,
+    scope.params,
   );
 }
 
-/** Stats agregadas por campeón (solo ranked, según el mart); opcionalmente 1 sola fila. */
-async function queryChampionStats(
-  run: Run,
-  limit = 15,
-  champion?: string | null,
-): Promise<ChampionStat[]> {
-  const where = champion ? "where champion_name = ?" : "";
-  const params = champion ? [champion, limit] : [limit];
-  return run<ChampionStat>(
-    `
-    select
-      champion_name,
-      games_played::int                     as games_played,
-      wins::int                             as wins,
-      losses::int                           as losses,
-      winrate_pct::double                    as winrate_pct,
-      main_position,
-      avg_kda::double                        as avg_kda,
-      avg_kills::double                      as avg_kills,
-      avg_deaths::double                     as avg_deaths,
-      avg_assists::double                    as avg_assists,
-      avg_cs_per_min::double                 as avg_cs_per_min,
-      avg_vision_per_min::double             as avg_vision_per_min,
-      avg_damage_per_min::double             as avg_damage_per_min,
-      avg_gold_per_min::double               as avg_gold_per_min,
-      recent_winrate_pct::double             as recent_winrate_pct,
-      winrate_trend::double                  as winrate_trend,
-      kda_trend::double                      as kda_trend
-    from ${MARTS}.mart_champion_stats
-    ${where}
-    order by games_played desc
-    limit ?
-  `,
-    params,
-  );
-}
-
-/** Early game de las últimas N partidas, ordenado cronológicamente. */
-async function queryEarlyGame(
-  run: Run,
-  limit = 30,
-  champion?: string | null,
-): Promise<EarlyGame[]> {
-  const where = champion ? "where e.champion_name = ?" : "";
-  const params = champion ? [champion, limit] : [limit];
+/** Early game por partida. */
+function queryEarlyGame(run: Run, scope: Scope): Promise<EarlyGame[]> {
   return run<EarlyGame>(
-    `
+    `${scope.cte}
     select
       e.match_id,
       e.champion_name,
       e.team_position,
       e.win,
-      m.game_start_at::text                 as game_start_at,
+      m.game_date::text                      as game_date,
       e.cs_at_10::double                     as cs_at_10,
       e.gold_at_10::double                   as gold_at_10,
       e.gold_at_15::double                   as gold_at_15,
@@ -155,93 +104,25 @@ async function queryEarlyGame(
       e.early_kills::int                    as early_kills,
       e.early_deaths::int                   as early_deaths,
       e.early_wards::int                    as early_wards
-    from ${MARTS}.mart_early_game e
-    left join ${MARTS}.mart_match_performance m using (match_id)
-    ${where}
-    order by m.game_start_at desc nulls last
-    limit ?
+    from scope
+    inner join ${MARTS}.mart_match_performance m using (match_id)
+    inner join ${MARTS}.mart_early_game e using (match_id)
+    order by m.game_start_at desc, m.match_id desc
   `,
-    params,
+    scope.params,
   );
 }
 
-/**
- * Tendencias semanales (ranked), de la más vieja a la más nueva.
- * Sin filtro usa el mart precalculado (`mart_player_trends`, agregado sobre
- * todos los campeones). Con un campeón puntual, ese agregado no sirve —
- * se recalcula al vuelo desde `mart_match_performance` con el mismo criterio
- * (solo ranked, agrupado por semana) para que el gráfico de tendencia siga
- * siendo comparable.
- */
-async function queryPlayerTrends(
-  run: Run,
-  champion?: string | null,
-): Promise<PlayerTrend[]> {
-  if (!champion) {
-    return run<PlayerTrend>(`
-      select
-        week_start::text                      as week_start,
-        queue_id::int                         as queue_id,
-        queue_name,
-        games::int                            as games,
-        wins::int                             as wins,
-        winrate_pct::double                    as winrate_pct,
-        avg_kda::double                        as avg_kda,
-        avg_cs_per_min::double                 as avg_cs_per_min,
-        avg_vision_per_min::double             as avg_vision_per_min,
-        avg_damage_per_min::double             as avg_damage_per_min
-      from ${MARTS}.mart_player_trends
-      order by week_start asc, queue_id
-    `);
-  }
-  return run<PlayerTrend>(
-    `
-    with weekly as (
-      select
-        date_trunc('week', game_start_at)::date::text          as week_start,
-        queue_id::int                                          as queue_id,
-        count(*)::int                                          as games,
-        sum(case when win then 1 else 0 end)::int              as wins,
-        round(avg(case when win then 1.0 else 0.0 end) * 100, 1)::double as winrate_pct,
-        round(avg(kda_ratio), 2)::double                        as avg_kda,
-        round(avg(cs_per_min), 2)::double                       as avg_cs_per_min,
-        round(avg(vision_per_min), 2)::double                   as avg_vision_per_min,
-        round(avg(damage_per_min), 0)::double                   as avg_damage_per_min
-      from ${MARTS}.mart_match_performance
-      where queue_id in (420, 440) and champion_name = ?
-      group by 1, 2
-    )
-    select
-      week_start,
-      queue_id,
-      case queue_id when 420 then 'Ranked Solo' else 'Ranked Flex' end as queue_name,
-      games, wins, winrate_pct, avg_kda, avg_cs_per_min, avg_vision_per_min, avg_damage_per_min
-    from weekly
-    order by week_start asc, queue_id
-  `,
-    [champion],
-  );
-}
-
-/**
- * Duelo contra el jungla rival, últimas N partidas de jungla.
- * Ordena por `mart_match_performance` porque el mart de matchup no tiene fecha.
- */
-async function queryJungleMatchup(
-  run: Run,
-  limit = 30,
-  champion?: string | null,
-): Promise<JungleMatchup[]> {
-  const where = champion ? "where j.my_champion = ?" : "";
-  const params = champion ? [champion, limit] : [limit];
+/** Duelo contra el jungla rival; solo partidas de jungla. */
+function queryJungleMatchup(run: Run, scope: Scope): Promise<JungleMatchup[]> {
   return run<JungleMatchup>(
-    `
+    `${scope.cte}
     select
       j.match_id,
       j.my_champion,
       j.enemy_champion,
       j.win,
-      m.game_start_at::text                 as game_start_at,
+      m.game_date::text                      as game_date,
       j.camp_diff_at_10::int                as camp_diff_at_10,
       j.camp_diff_at_15::int                as camp_diff_at_15,
       j.gold_diff_at_10::int                as gold_diff_at_10,
@@ -254,30 +135,23 @@ async function queryJungleMatchup(
       j.deaths_solo_pre15::int              as deaths_solo_pre15,
       j.deaths_solo_vs_jungler::int         as deaths_solo_vs_jungler,
       j.had_early_solo_death
-    from ${MARTS}.mart_jungle_matchup j
-    left join ${MARTS}.mart_match_performance m using (match_id)
-    ${where}
-    order by m.game_start_at desc nulls last
-    limit ?
+    from scope
+    inner join ${MARTS}.mart_match_performance m using (match_id)
+    inner join ${MARTS}.mart_jungle_matchup j using (match_id)
+    order by m.game_start_at desc, m.match_id desc
   `,
-    params,
+    scope.params,
   );
 }
 
-/** Objetivos neutrales por bando, últimas N partidas. */
-async function queryObjectives(
-  run: Run,
-  limit = 30,
-  champion?: string | null,
-): Promise<ObjectiveControl[]> {
-  const where = champion ? "where m.champion_name = ?" : "";
-  const params = champion ? [champion, limit] : [limit];
+/** Objetivos neutrales por bando. */
+function queryObjectives(run: Run, scope: Scope): Promise<ObjectiveControl[]> {
   return run<ObjectiveControl>(
-    `
+    `${scope.cte}
     select
       o.match_id,
       o.win,
-      m.game_start_at::text                 as game_start_at,
+      m.game_date::text                      as game_date,
       o.first_dragon_mine,
       o.first_dragon_min::double            as first_dragon_min,
       o.first_herald_mine,
@@ -288,34 +162,23 @@ async function queryObjectives(
       o.grubs_enemy::int                    as grubs_enemy,
       o.dragon_diff::int                    as dragon_diff,
       o.grub_diff::int                      as grub_diff
-    from ${MARTS}.mart_objective_control o
-    left join ${MARTS}.mart_match_performance m using (match_id)
-    ${where}
-    order by m.game_start_at desc nulls last
-    limit ?
+    from scope
+    inner join ${MARTS}.mart_match_performance m using (match_id)
+    inner join ${MARTS}.mart_objective_control o using (match_id)
+    order by m.game_start_at desc, m.match_id desc
   `,
-    params,
+    scope.params,
   );
 }
 
-/**
- * Contexto de rango de las últimas N partidas que tienen snapshot. Cobertura
- * parcial: el histórico previo a la ingesta de rangos no existe, así que puede
- * devolver menos filas que las otras queries (o ninguna).
- */
-async function queryRankContext(
-  run: Run,
-  limit = 30,
-  champion?: string | null,
-): Promise<RankContext[]> {
-  const where = champion ? "where r.my_champion = ?" : "";
-  const params = champion ? [champion, limit] : [limit];
+/** Contexto de rango. Cobertura parcial: solo partidas ingestadas con snapshot. */
+function queryRankContext(run: Run, scope: Scope): Promise<RankContext[]> {
   return run<RankContext>(
-    `
+    `${scope.cte}
     select
       r.match_id,
       r.win,
-      m.game_start_at::text                 as game_start_at,
+      m.game_date::text                      as game_date,
       r.my_champion,
       r.team_position,
       r.my_tier,
@@ -335,66 +198,220 @@ async function queryRankContext(
       r.enemy_smurf_suspects::int           as enemy_smurf_suspects,
       r.lobby_rank_gap::int                 as lobby_rank_gap,
       r.lobby_difficulty
-    from ${MARTS}.mart_match_rank_context r
-    left join ${MARTS}.mart_match_performance m using (match_id)
-    ${where}
-    order by m.game_start_at desc nulls last
-    limit ?
+    from scope
+    inner join ${MARTS}.mart_match_performance m using (match_id)
+    inner join ${MARTS}.mart_match_rank_context r using (match_id)
+    order by m.game_start_at desc, m.match_id desc
   `,
-    params,
+    scope.params,
   );
 }
 
-/** Lista de todos los campeones jugados (todas las colas), para el picker. */
-async function queryChampionList(run: Run): Promise<ChampionOption[]> {
-  return run<ChampionOption>(`
-    select
-      champion_name,
-      count(*)::int as games_played
-    from ${MARTS}.mart_match_performance
-    group by champion_name
-    order by games_played desc, champion_name asc
-  `);
+/**
+ * Métricas de `challenges`. Si el mart todavía no existe (código actualizado
+ * antes de la próxima corrida de dbt) devuelve vacío en vez de tirar abajo el
+ * dashboard entero: esas métricas se ven como "sin datos".
+ */
+async function queryDetails(run: Run, scope: Scope): Promise<MatchDetails[]> {
+  try {
+    return await run<MatchDetails>(
+      `${scope.cte}
+      select
+        d.match_id,
+        d.jungle_cs_before_10min::double          as jungle_cs_before_10min,
+        d.enemy_jungle_monster_kills::int         as enemy_jungle_monster_kills,
+        d.scuttle_crab_kills::int                 as scuttle_crab_kills,
+        d.kills_on_laners_early_jungle_as_jungler::int as kills_on_laners_early,
+        d.takedowns_first_x_minutes::int          as early_takedowns,
+        d.dragon_takedowns::int                   as dragon_takedowns,
+        d.rift_herald_takedowns::int              as herald_takedowns,
+        d.baron_takedowns::int                    as baron_takedowns,
+        d.damage_taken_on_team_percentage::double as damage_taken_share,
+        d.ward_takedowns::int                     as ward_takedowns
+      from scope
+      inner join ${MARTS}.mart_match_details d using (match_id)
+    `,
+      scope.params,
+    );
+  } catch (err) {
+    if (err instanceof Error && /mart_match_details does not exist/.test(err.message)) {
+      return [];
+    }
+    throw err;
+  }
 }
 
 /**
- * Carga todo el dashboard en paralelo; degrada con elegancia si la DB falla.
- * `champion` (opcional) acota todas las métricas a un solo campeón; "" / "all"
- * / undefined equivalen a "todos" (ver `normalizeChampion`).
+ * Agregado por campeón. Se calcula sobre el filtro y no desde
+ * `mart_champion_stats`, que es histórico completo.
  */
-export async function getDashboardData(
-  championFilter?: string | null,
-): Promise<DashboardData> {
-  const champion = normalizeChampion(championFilter);
+function queryChampionStats(run: Run, scope: Scope): Promise<ChampionStat[]> {
+  return run<ChampionStat>(
+    `${scope.cte}
+    select
+      champion_name,
+      count(*)::int                                   as games_played,
+      count(*) filter (where win)::int                as wins,
+      count(*) filter (where not win)::int            as losses,
+      round(avg(win::int) * 100, 1)::double           as winrate_pct,
+      mode(team_position)                             as main_position,
+      round(avg(kda_ratio), 2)::double                as avg_kda,
+      round(avg(kills), 1)::double                    as avg_kills,
+      round(avg(deaths), 1)::double                   as avg_deaths,
+      round(avg(assists), 1)::double                  as avg_assists,
+      round(avg(cs_per_min), 2)::double               as avg_cs_per_min,
+      round(avg(vision_per_min), 2)::double           as avg_vision_per_min,
+      round(avg(damage_per_min), 0)::double           as avg_damage_per_min,
+      round(avg(gold_per_min), 0)::double             as avg_gold_per_min,
+      avg(kill_participation)::double                 as avg_kill_participation
+    from scope
+    inner join ${MARTS}.mart_match_performance using (match_id)
+    group by champion_name
+    order by games_played desc, champion_name
+  `,
+    scope.params,
+  );
+}
+
+/**
+ * Tendencia semanal, de la más vieja a la más nueva. Con límite, la primera
+ * semana puede estar incompleta (el corte es por partidas, no por fecha).
+ */
+function queryTrends(run: Run, scope: Scope): Promise<PlayerTrend[]> {
+  return run<PlayerTrend>(
+    `${scope.cte}
+    select
+      date_trunc('week', game_date)::date::text       as week_start,
+      count(*)::int                                   as games,
+      count(*) filter (where win)::int                as wins,
+      round(avg(win::int) * 100, 1)::double           as winrate_pct,
+      round(avg(kda_ratio), 2)::double                as avg_kda,
+      round(avg(cs_per_min), 2)::double               as avg_cs_per_min,
+      round(avg(vision_per_min), 2)::double           as avg_vision_per_min,
+      round(avg(damage_per_min), 0)::double           as avg_damage_per_min,
+      round(avg(gold_per_min), 0)::double             as avg_gold_per_min
+    from scope
+    inner join ${MARTS}.mart_match_performance using (match_id)
+    group by 1
+    order by 1
+  `,
+    scope.params,
+  );
+}
+
+/** Todos los campeones jugados, para el filtro. */
+async function queryChampionList(run: Run): Promise<ChampionOption[]> {
+  const rows = await run<{ id: string; games: number }>(`
+    select champion_name as id, count(*)::int as games
+    from ${MARTS}.mart_match_performance
+    group by 1
+    order by 2 desc, 1
+  `);
+  return rows.map((r) => ({ ...r, label: championLabel(r.id) }));
+}
+
+/** Join en memoria de las fuentes por partida. */
+function toGames(
+  matches: MatchPerformance[],
+  earlyGame: EarlyGame[],
+  jungleMatchup: JungleMatchup[],
+  details: MatchDetails[],
+): Game[] {
+  const early = new Map(earlyGame.map((r) => [r.match_id, r]));
+  const duel = new Map(jungleMatchup.map((r) => [r.match_id, r]));
+  const extra = new Map(details.map((r) => [r.match_id, r]));
+  return matches.map((m) => ({
+    ...m,
+    early: early.get(m.match_id) ?? null,
+    duel: duel.get(m.match_id) ?? null,
+    details: extra.get(m.match_id) ?? null,
+  }));
+}
+
+/** Las N partidas anteriores a la ventana actual, con el mismo campeón. */
+async function queryPreviousGames(run: Run, filter: MatchFilter): Promise<Game[]> {
+  if (filter.limit === null) return [];
+  const scope = buildScope(filter, 1);
+  const [matches, earlyGame, jungleMatchup, details] = await Promise.all([
+    queryMatches(run, scope),
+    queryEarlyGame(run, scope),
+    queryJungleMatchup(run, scope),
+    queryDetails(run, scope),
+  ]);
+  return toGames(matches, earlyGame, jungleMatchup, details);
+}
+
+/** Reemplaza los ids de Riot por el nombre visible en las filas ya consultadas. */
+function labelChampions(d: FilteredData): FilteredData {
+  const named = <T extends { champion_name: string }>(r: T): T => ({
+    ...r,
+    champion_name: championLabel(r.champion_name),
+  });
+  return {
+    ...d,
+    matches: d.matches.map(named),
+    champions: d.champions.map(named),
+    earlyGame: d.earlyGame.map(named),
+    jungleMatchup: d.jungleMatchup.map((r) => ({
+      ...r,
+      my_champion: championLabel(r.my_champion),
+      enemy_champion: championLabel(r.enemy_champion),
+    })),
+    rankContext: d.rankContext.map((r) => ({
+      ...r,
+      my_champion: championLabel(r.my_champion),
+      opponent_champion: r.opponent_champion && championLabel(r.opponent_champion),
+    })),
+  };
+}
+
+async function queryFiltered(run: Run, filter: MatchFilter): Promise<FilteredData> {
+  const scope = buildScope(filter);
+  const [
+    matches,
+    champions,
+    earlyGame,
+    jungleMatchup,
+    objectives,
+    trends,
+    rankContext,
+    details,
+  ] = await Promise.all([
+    queryMatches(run, scope),
+    queryChampionStats(run, scope),
+    queryEarlyGame(run, scope),
+    queryJungleMatchup(run, scope),
+    queryObjectives(run, scope),
+    queryTrends(run, scope),
+    queryRankContext(run, scope),
+    queryDetails(run, scope),
+  ]);
+  return labelChampions({
+    matches,
+    champions,
+    earlyGame,
+    jungleMatchup,
+    objectives,
+    trends,
+    rankContext,
+    details,
+  });
+}
+
+/** Carga todo el dashboard para un filtro; degrada con elegancia si la DB falla. */
+export async function getDashboardData(filter: MatchFilter): Promise<DashboardData> {
   try {
     return await withRun(async (run) => {
-      const [
-        summary,
-        matches,
-        champions,
-        earlyGame,
-        jungleMatchup,
-        objectives,
-        trends,
-        championList,
-      ] = await Promise.all([
-        querySummary(run, champion),
-        queryMatchPerformance(run, 30, champion),
-        queryChampionStats(run, 15, champion),
-        queryEarlyGame(run, 30, champion),
-        queryJungleMatchup(run, 30, champion),
-        queryObjectives(run, 30, champion),
-        queryPlayerTrends(run, champion),
+      const [data, previousGames, championList] = await Promise.all([
+        queryFiltered(run, filter),
+        queryPreviousGames(run, filter),
         queryChampionList(run),
       ]);
+      const { matches, earlyGame, details, ...rest } = data;
       return {
-        summary,
-        matches,
-        champions,
-        earlyGame,
-        jungleMatchup,
-        objectives,
-        trends,
+        ...rest,
+        games: toGames(matches, earlyGame, rest.jungleMatchup, details),
+        previousGames,
         championList,
         error: null,
       };
@@ -403,61 +420,31 @@ export async function getDashboardData(
     const message =
       err instanceof Error ? err.message : "Error desconocido consultando la DB";
     return {
-      summary: null,
-      matches: [],
+      games: [],
+      previousGames: [],
       champions: [],
-      earlyGame: [],
       jungleMatchup: [],
       objectives: [],
       trends: [],
+      rankContext: [],
       championList: [],
       error: message,
     };
   }
 }
 
-/** Datos para el endpoint de coaching (límites más chicos que el dashboard). */
-export async function getCoachingData(championFilter?: string | null): Promise<{
-  summary: Summary | null;
-  matches: MatchPerformance[];
-  champions: ChampionStat[];
-  earlyGame: EarlyGame[];
-  jungleMatchup: JungleMatchup[];
-  objectives: ObjectiveControl[];
-  trends: PlayerTrend[];
-  rankContext: RankContext[];
-}> {
-  const champion = normalizeChampion(championFilter);
+/** Datos para el coaching: las mismas partidas que se ven en el dashboard. */
+export async function getCoachingData(
+  filter: MatchFilter,
+): Promise<FilteredData & { availableGames: number }> {
   return withRun(async (run) => {
-    const [
-      summary,
-      matches,
-      champions,
-      earlyGame,
-      jungleMatchup,
-      objectives,
-      trends,
-      rankContext,
-    ] = await Promise.all([
-      querySummary(run, champion),
-      queryMatchPerformance(run, 20, champion),
-      queryChampionStats(run, 10, champion),
-      queryEarlyGame(run, 20, champion),
-      queryJungleMatchup(run, 20, champion),
-      queryObjectives(run, 20, champion),
-      queryPlayerTrends(run, champion),
-      // Mismo horizonte que las demás: el contexto es de las partidas analizadas.
-      queryRankContext(run, 20, champion),
+    const [data, championList] = await Promise.all([
+      queryFiltered(run, filter),
+      queryChampionList(run),
     ]);
-    return {
-      summary,
-      matches,
-      champions,
-      earlyGame,
-      jungleMatchup,
-      objectives,
-      trends,
-      rankContext,
-    };
+    const availableGames = championList
+      .filter((c) => !filter.champion || c.id === filter.champion)
+      .reduce((n, c) => n + c.games, 0);
+    return { ...data, availableGames };
   });
 }
